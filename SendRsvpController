@@ -1,0 +1,135 @@
+public class SendRsvpController {
+    public class MergeFields {
+        @AuraEnabled
+        public String campaignVenue;
+        @AuraEnabled
+        public String campaignStartDate;
+        @AuraEnabled
+        public String campaignStartTime;
+        @AuraEnabled
+        public String campaignDiscussionRuntime;
+        @AuraEnabled
+        public String campaignRsvpDeadline;
+        @AuraEnabled
+        public String campaignRsvpLimit;
+        @AuraEnabled
+        public String userEmail;
+        @AuraEnabled
+        public string userPhone;
+        @AuraEnabled
+        public String userSignature;
+    }
+
+    @AuraEnabled
+    public static List<CampaignMember> getCampaignMembers(Id campaignId) {
+        List<CampaignMember> cmList = [SELECT Id, Name, CompanyOrAccount, Email FROM CampaignMember WHERE CampaignId=:campaignId];
+        return cmList;
+    }
+
+    @AuraEnabled
+    public static List<Event_Attendees__c> getEventAttendees(Id campaignId) {
+        List<Event_Attendees__c> eaList = [SELECT Id, Name, Sent_RSVP__c, RSVP_Response__c, Attendee__c, Attendee__r.Name, Attendee__r.Email__c FROM Event_Attendees__c WHERE Catalyst_Event__c=:campaignId AND RSVP_Response__c != 'No'];
+        return eaList;
+    }
+
+    @AuraEnabled
+    public static List<EmailTemplate> getEmailTemplates() {
+        Folder templateFolder = [SELECT Id FROM Folder WHERE DeveloperName = 'RSVP'];
+        return [SELECT Id, Name, Subject, HTMLValue, IsActive 
+                FROM EmailTemplate 
+                WHERE IsActive = TRUE
+                AND FolderId = :templateFolder.Id
+                ORDER BY Name ASC];
+    }
+
+    @AuraEnabled
+    public static MergeFields getMergeFields(Id campaignId) {
+        User currentUser = [SELECT Id, Name, Email, Phone, Signature__c FROM User WHERE Id = :UserInfo.getUserId()];
+        Campaign catalystEvent = [SELECT Id, Name, Venue__c, StartDate, Start_Time__c,Discussion_Runtime__c,RSVP_Deadline__c, RSVP_Limit__c FROM Campaign WHERE Id = :campaignId];
+        MergeFields mf = new MergeFields();
+        mf.campaignVenue             = !String.isBlank(catalystEvent.Venue__c) ? catalystEvent.Venue__c : 'The Venue';
+        mf.campaignStartDate         = catalystEvent.StartDate != null ? convertDate(catalystEvent.StartDate) : convertDate(Date.today());
+        mf.campaignStartTime         = catalystEvent.Start_Time__c != null ? catalystEvent.Start_Time__c.format('MM/dd/yyyy hh:mm a') : Datetime.newInstance(Date.today().year(),Date.today().month(),Date.today().day(),8, 0, 0).format('MM/dd/yyyy hh:mm a');
+        mf.campaignDiscussionRuntime = !String.isBlank(catalystEvent.Discussion_Runtime__c) ? catalystEvent.Discussion_Runtime__c : '2';
+        mf.campaignRsvpDeadline      = catalystEvent.RSVP_Deadline__c != null ? convertDate(catalystEvent.RSVP_Deadline__c) : convertDate(Date.today());
+        mf.campaignRsvpLimit         = catalystEvent.RSVP_Limit__c != null ? String.valueOf(catalystEvent.RSVP_Limit__c) : '';
+        mf.userEmail                 = currentUser.Email;
+        mf.userPhone                 = currentUser.Phone != null ? currentUser.Phone : '';
+        mf.userSignature             = currentUser.Signature__c != null ? currentUser.Signature__c : '';
+        return mf;
+    }
+
+    @AuraEnabled
+    public static void sendRSVPEmail(List<Id> recipientIds, Id campaignId, String subject, String body) {
+        // RSVP_Response__c
+        // system.debug('testSendRSVPEmail');system.debug('campaignMemberIds'+ campaignMemberIds);
+        List<Messaging.SingleEmailMessage> emailList = new List<Messaging.SingleEmailMessage>();
+        EmailTemplate rsvpEmailTemp = [SELECT Id FROM EmailTemplate WHERE DeveloperName = 'Send_RSVP'];
+        OrgWideEmailAddress owea = [SELECT Id, DisplayName, Address FROM OrgWideEmailAddress WHERE Address = 'donotreply@catalystpharma.com'];
+        User currentUser = [SELECT Id, Name, Email, Phone, Signature__c FROM User WHERE Id = :UserInfo.getUserId()];
+        Campaign catalystEvent = [SELECT Id, Name, Venue__c, StartDate, Start_Time__c,Discussion_Runtime__c,RSVP_Deadline__c, RSVP_Limit__c FROM Campaign WHERE Id = :campaignId];
+
+        List<Event_Attendees__c> toUpdateEventAttendees = new List<Event_Attendees__c>();
+        // for(CampaignMember cm: [SELECT Id, CampaignId, ContactId, Name, CompanyOrAccount, Email FROM CampaignMember WHERE Id IN :campaignMemberIds]) {
+        for(Event_Attendees__c ea: [SELECT Id, Name, Attendee__c, Attendee__r.Name, Attendee__r.Email__c, Attendee__r.Primary_Contact__c, Attendee__r.Primary_Contact__r.Name,Sent_RSVP__c FROM Event_Attendees__c WHERE Id IN :recipientIds]) {
+            Messaging.SingleEmailMessage message = new Messaging.SingleEmailMessage();
+            String htmlBody = '';
+            String htmlSubject = '';
+            Messaging.SingleEmailMessage renderedEmail = new Messaging.SingleEmailMessage();
+            renderedEmail = Messaging.renderStoredEmailTemplate(rsvpEmailTemp.Id, ea.Attendee__r.Primary_Contact__c, campaignId);
+            htmlSubject = !String.isBlank(subject) ? subject : renderedEmail.getSubject();
+            htmlBody = !String.isBlank(body) ? body : renderedEmail.getHtmlBody();
+            htmlBody = htmlBody.replace('{ConfirmationLink}', Label.SendRSVPSite +'id='+ea.Id);
+            htmlBody = htmlBody.replace('{!Contact.Name}', !String.isBlank(ea.Attendee__r.Primary_Contact__r.Name) ? ea.Attendee__r.Primary_Contact__r.Name : 'Customer');
+            htmlBody = htmlBody.replace('{!Campaign.Venue__c}', !String.isBlank(catalystEvent.Venue__c) ? catalystEvent.Venue__c : 'The Venue');
+            htmlBody = htmlBody.replace('{!Campaign.StartDate}', catalystEvent.StartDate != null ? convertDate(catalystEvent.StartDate) : convertDate(Date.today()));
+            // htmlBody = htmlBody.replace('{!Campaign.Start_Time__c}', catalystEvent.Start_Time__c != null ? catalystEvent.Start_Time__c.format('dd/MM/yyyy hh:mm a') : Datetime.newInstance(Date.today().year(),Date.today().month(),Date.today().day(),8, 0, 0).format('dd/MM/yyyy hh:mm a'));
+            htmlBody = htmlBody.replace('{!Campaign.Start_Time__c}', catalystEvent.Start_Time__c != null ? catalystEvent.Start_Time__c.format('MM/dd/yyyy hh:mm a') : Datetime.newInstance(Date.today().year(),Date.today().month(),Date.today().day(),8, 0, 0).format('MM/dd/yyyy hh:mm a'));
+            htmlBody = htmlBody.replace('{!Campaign.Discussion_Runtime__c}', !String.isBlank(catalystEvent.Discussion_Runtime__c) ? catalystEvent.Discussion_Runtime__c : '2');
+            htmlBody = htmlBody.replace('{!Campaign.RSVP_Deadline__c}', catalystEvent.RSVP_Deadline__c != null ? convertDate(catalystEvent.RSVP_Deadline__c) : convertDate(Date.today()));
+            htmlBody = htmlBody.replace('{!Campaign.RSVP_Limit__c}', catalystEvent.RSVP_Limit__c != null ? String.valueOf(catalystEvent.RSVP_Limit__c) : '');
+            htmlBody = htmlBody.replace('{!User.Email}', currentUser.Email);
+            htmlBody = htmlBody.replace('{!User.Phone}', currentUser.Phone);
+            htmlBody = htmlBody.replace('{!User.Signature__c}', currentUser.Signature__c);
+            
+            // htmlBody = htmlBody.replace('{ConfirmationLink}', Label.SendRSVPSite +'id='+cm.Id+'&eventCalendarMembers='+campaignMemberIdsString);
+            List<String> sendTo = new List<String>();
+            if(ea.Attendee__r.Email__c != null){sendTo.add(ea.Attendee__r.Email__c);}
+            message.setSubject(htmlSubject);
+            message.setHtmlBody(htmlBody);
+            message.setUseSignature(false);
+            message.setOrgWideEmailAddressId(owea.Id);
+            message.toAddresses = sendTo;
+
+            emailList.add(message);
+            
+            // set Sent RSVP to true
+            ea.Sent_RSVP__c = true;
+            toUpdateEventAttendees.add(ea);
+
+            // system.debug('message:	'+message);
+        }
+
+        if(emailList.size() > 0){
+            try { 
+                Messaging.sendEmail(emailList);
+
+                // update Event Attendee Sent_RSVP__c
+                if(toUpdateEventAttendees.size() > 0) update toUpdateEventAttendees;
+
+            } catch(Exception e) {
+                system.debug('Error: '+e.getMessage());
+            }
+        }
+    }
+
+    public static String convertDate(Date inputDate) {
+        String outputDate;
+        if(inputDate != null) {
+            Datetime myDateTime = Datetime.newInstance(inputDate.year(), inputDate.month(), inputDate.day());
+            // outputDate = myDateTime.format('dd/MM/yyyy');
+            outputDate = myDateTime.format('MM/dd/yyyy');
+        }
+        return outputDate;
+    }
+}
